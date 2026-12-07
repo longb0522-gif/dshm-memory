@@ -1,6 +1,6 @@
 # dshm-memory
 
-DSHM 工作区跨会话记忆插件（v0.2 / M2）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
+DSHM 工作区跨会话记忆插件（v0.3 / M3）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
 
 对应设计记录：工作区 `Memory/10-Projects/记忆插件/Sessions/2026-12-07.md`。
 
@@ -8,9 +8,9 @@ DSHM 工作区跨会话记忆插件（v0.2 / M2）。**只索引 `Memory/` Markd
 
 | 能力 | 实现 |
 | --- | --- |
-| 常驻提示 | 每轮注入 ≤300 字符索引摘要（项目 / 最近 / inbox / 工具提示），模型自行决定是否检索 |
-| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版；索引范围 = 首段 + **全部二级标题**，不含正文 |
-| 读全文 | `memory_open`：按相对路径读 `Memory/` 内笔记（限 2 MB、20k 字符截断） |
+| 常驻提示 | 每轮注入 ≤700 字符索引摘要（默认；`config.summaryMaxChars` 可调 200–2000，设 300 即回到压缩版） |
+| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版 + 倒排缓存（43 篇实测 P50 2.7 ms）；索引范围 = 首段 + **全部二级标题**，不含正文 |
+| 读全文 | `memory_open`：默认最多 4000 字符；长笔记传 `query` 只取命中的 `##` 小节，或传 `maxChars` 提高上限 |
 | 写入 | `memory_write`：校验 frontmatter、标题查重、`evidence` 必填、原子落盘、同日会话日志只追加不覆盖 |
 | 状态 | `memory_status`：篇数 / 项目数 / inbox 待归类 / 索引时间 |
 
@@ -48,6 +48,15 @@ node test/run.mjs     # 16/16 passed
 覆盖：frontmatter 往返、扫描排除 `.virtfs_metadata`、增量索引（未改文件零重解析）、改文件/删文件感知、
 中英文分词、召回排序、无命中返回 0、摘要 ≤700、写入/查重/缺证据拒绝/ADR 路径、工具形状与子代理拒绝、渲染不抛错。
 
+## 配置（profile `cordis.patch.yml` 顶层裸 patch）
+
+```yaml
+- id: dshm-memory
+  config:
+    summaryMaxChars: 700   # 每轮摘要上限，200–2000；300 = 压缩版
+    openMaxChars: 4000     # memory_open 默认上限，500–20000
+```
+
 ## 安装（GitHub 通道）
 
 ```
@@ -62,5 +71,6 @@ node test/run.mjs     # 16/16 passed
 
 - 索引按 `mtimeMs + size` 判增量；同一秒内等长修改可能漏检（可 `memory_status` 后重开索引目录）。
 - 检索范围 = 标题 + 二级标题(全文) + tags + 首段(≤320 字)；三级以下标题与正文深处内容不会被召回，请用 `memory_open` 读全文。
+- 倒排表在**首次查询时**建（43 篇约 0.17 s，进程内只建一次）；索引重建后需要重建一次。
 - `source:` 里的证据是纯文本拼接，长证据会被 YAML 单引号转义，不做结构化。
 - 只认 `Memory/` 目录名；工作区若无 `Memory/`，插件对该会话完全惰性。

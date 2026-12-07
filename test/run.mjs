@@ -44,6 +44,13 @@ async function seed() {
   await fsp.writeFile(path.join(memoryRoot, '.virtfs_metadata', 'ghost.md'), '---\ntitle: 鬼魂\ntype: note\n---\n\n不该被索引。\n', 'utf8');
 }
 await seed();
+// 长笔记：用于 memory_open 的分段截取
+const longParts = Array.from({ length: 10 }, (_, k) => `## 小节${k} 主题${k}\n\n${'正文内容。'.repeat(40)}${k === 7 ? '这里提到赎回窗口。' : ''}`);
+await fsp.writeFile(
+  path.join(memoryRoot, '30-Resources', 'long-note.md'),
+  `---\ntitle: 长笔记分段测试\ntype: insight\nstatus: active\ncreated: 2026-12-06\nupdated: 2026-12-06\ntags: [insight]\n---\n\n# 长笔记分段测试\n\n首段结论。\n\n${longParts.join('\n\n')}\n`,
+  'utf8',
+);
 
 const indexDir = indexDirFor(path.join(tmpRoot, 'home'), tmpRoot);
 let built = null;
@@ -130,11 +137,14 @@ await test('M2：只出现在 H2 里的词也能召回', () => {
   assert.ok(result.hits.some((hit) => hit.path === '30-Resources/etf-fee.md'), 'H2 命中应进结果');
 });
 
-await test('摘要 ≤300 字符且含项目', () => {
+await test('摘要默认 ≤700，可配置压到 300', () => {
   const summary = buildSummary(built.docs);
-  assert.ok(summary.length > 0 && summary.length <= 300, `摘要长度 ${summary.length}`);
+  assert.ok(summary.length > 0 && summary.length <= 700, `默认摘要长度 ${summary.length}`);
   assert.ok(summary.includes('项目：'));
   assert.ok(summary.includes('memory_search'));
+  const short = buildSummary(built.docs, { max: 300 });
+  assert.ok(short.length <= 300, `300 字配置长度 ${short.length}`);
+  assert.ok(short.includes('memory_search'), '页脚工具提示不能被裁掉');
 });
 
 await test('写入：新建会话日志 + frontmatter 合规', async () => {
@@ -236,6 +246,35 @@ await test('工具定义形状与执行', async () => {
     () => writeTool.execute({ type: 'insight', title: 'x', body: 'y', evidence: ['e'] }, { agent: { session: { header: { parentSession: 'p' } } } }),
     /子代理不允许写记忆库/,
   );
+});
+
+await test('memory_open：长笔记默认截断、按 query 只取相关小节', async () => {
+  const runtime = {
+    ensureIndex: async () => ({ ok: true, docs: built.docs }),
+    workspaceOf: async () => ({ root: tmpRoot, memoryRoot }),
+    readNote: async (_root, rel) => fsp.readFile(path.join(memoryRoot, rel), 'utf8'),
+    titleOf: (rel, text) => parseFrontmatter(text).data.title || rel,
+    search: (docs, query, options) => search(docs, query, options),
+    openMaxChars: () => 800,
+  };
+  const open = createTools(runtime).find((t) => t.name === 'memory_open');
+  const plain = await open.execute({ path: '30-Resources/long-note.md' }, { agent: {} });
+  assert.equal(plain.truncated, true, '长笔记应截断');
+  assert.ok(plain.content.length <= 800, `截断后 ${plain.content.length} 字符`);
+
+  const picked = await open.execute({ path: '30-Resources/long-note.md', query: '赎回窗口' }, { agent: {} });
+  assert.ok(picked.sections >= 1, '应命中至少一个小节');
+  assert.ok(picked.content.includes('赎回窗口'), '命中内容要在返回里');
+  assert.ok(picked.content.length <= 800);
+  assert.ok(String(picked.note || '').includes('已按 query 截取'));
+});
+
+await test('倒排索引：20 次查询在预算内', () => {
+  const qs = ['基金赎回', '赎回窗口', '主题3-2', '净值 判断', 'P2'];
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i += 1) search(built.docs, qs[i % qs.length], { limit: 6 });
+  const ms = performance.now() - t0;
+  assert.ok(ms < 200, `20 次查询耗时 ${ms.toFixed(1)}ms（阈值 200ms）`);
 });
 
 await test('渲染不抛错', () => {
