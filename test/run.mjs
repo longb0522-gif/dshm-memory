@@ -1,0 +1,250 @@
+/**
+ * dshm-memory 离线自测（不依赖 DSH 宿主）。
+ * 运行：node test/run.mjs
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { parseFrontmatter, serializeNote } from '../lib/frontmatter.js';
+import { listMarkdown } from '../lib/scan.js';
+import { buildIndex, loadIndex, indexDirFor } from '../lib/indexdb.js';
+import { search, buildSummary, tokenize } from '../lib/recall.js';
+import { writeNote, similarity, slugify } from '../lib/writer.js';
+import { createTools } from '../lib/tools.js';
+
+const results = [];
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    results.push({ name, ok: false, error });
+    console.log(`FAIL ${name}\n     ${error && error.stack ? error.stack.split('\n').slice(0, 4).join('\n     ') : error}`);
+  }
+}
+
+const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshm-memory-test-'));
+const memoryRoot = path.join(tmpRoot, 'Memory');
+
+async function seed() {
+  await fsp.mkdir(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions'), { recursive: true });
+  await fsp.mkdir(path.join(memoryRoot, '30-Resources', 'Decisions'), { recursive: true });
+  await fsp.mkdir(path.join(memoryRoot, '00-Inbox'), { recursive: true });
+  await fsp.mkdir(path.join(memoryRoot, '.virtfs_metadata'), { recursive: true });
+  await fsp.writeFile(path.join(memoryRoot, '_index.md'), '---\ntitle: 总入口\ntype: moc\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: []\n---\n\n# 总入口\n\n记忆库地图。\n', 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions', '2026-12-03.md'), '---\ntitle: PIRS 基金净值接入\ntype: session\nstatus: active\ncreated: 2026-12-03\nupdated: 2026-12-03\ntags: [project/股市分析, stack/python]\nproject: 股市分析\n---\n\n# PIRS 基金净值接入\n\n结论：基金净值接入必须先只读预检，再用 python sqlite3 分批写入；赎回窗口按 7 天判断。\n', 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'Decisions', 'ADR-20261201-etf.md'), '---\ntitle: ETF 日K 接入口径\ntype: decision\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: [type/decision]\n---\n\n# ETF 日K 接入口径\n\n结论：腾讯 fqkline 为主源，raw 2000 条上限，qfq/hfq 只有 640 条。\n', 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '00-Inbox', '笔记.md'), '---\ntitle: 随手记\ntype: note\nstatus: active\ncreated: 2026-12-05\nupdated: 2026-12-05\ntags: []\n---\n\n待归类的一条。\n', 'utf8');
+  // 伪元数据目录：必须被扫描排除
+  await fsp.writeFile(path.join(memoryRoot, '.virtfs_metadata', 'ghost.md'), '---\ntitle: 鬼魂\ntype: note\n---\n\n不该被索引。\n', 'utf8');
+}
+await seed();
+
+const indexDir = indexDirFor(path.join(tmpRoot, 'home'), tmpRoot);
+let built = null;
+
+await test('frontmatter 解析与序列化往返', () => {
+  const text = serializeNote({
+    title: '带: 冒号的标题',
+    type: 'decision',
+    status: 'active',
+    created: '2026-12-07',
+    updated: '2026-12-07',
+    tags: ['a', 'b'],
+    project: '记忆插件',
+    source: '会话 2026-12-07 ; /tmp/x.md',
+  }, '正文第一行。\n\n第二段。');
+  const parsed = parseFrontmatter(text);
+  assert.equal(parsed.data.title, '带: 冒号的标题');
+  assert.deepEqual(parsed.data.tags, ['a', 'b']);
+  assert.equal(parsed.data.project, '记忆插件');
+  assert.ok(parsed.body.includes('正文第一行。'));
+});
+
+await test('扫描排除 .virtfs_metadata', async () => {
+  const files = await listMarkdown(memoryRoot);
+  assert.ok(files.length >= 4);
+  assert.ok(!files.some((f) => f.rel.includes('.virtfs_metadata')), '不应索引 .virtfs_metadata');
+});
+
+await test('索引构建 + 增量复用', async () => {
+  const first = await buildIndex({ memoryRoot, indexDir, workspaceRoot: tmpRoot });
+  assert.ok(first.docs.size >= 4);
+  assert.equal(first.stats.parsed, first.docs.size);
+  const second = await buildIndex({ memoryRoot, indexDir, workspaceRoot: tmpRoot, previous: await loadIndex(indexDir) });
+  assert.equal(second.stats.parsed, 0, '第二次不应重新解析');
+  assert.equal(second.stats.reused, second.docs.size);
+  built = second;
+});
+
+await test('索引能感知修改与删除', async () => {
+  const file = path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions', '2026-12-03.md');
+  await fsp.appendFile(file, '\n补充：卖出同理，份额只来自确认单。\n', 'utf8');
+  await fsp.utimes(file, new Date(), new Date());
+  await fsp.rm(path.join(memoryRoot, '00-Inbox', '笔记.md'));
+  const next = await buildIndex({ memoryRoot, indexDir, workspaceRoot: tmpRoot, previous: await loadIndex(indexDir) });
+  assert.equal(next.stats.parsed, 1, '只有被改的文件重解析');
+  assert.ok(!next.docs.has('00-Inbox/笔记.md'));
+  assert.ok(next.docs.get('10-Projects/股市分析/Sessions/2026-12-03.md').summary.includes('赎回'));
+  built = next;
+});
+
+await test('tokenize 中英混排 + 二元组', () => {
+  const terms = tokenize('赎回 window 7天');
+  assert.ok(terms.includes('赎回'));
+  assert.ok(terms.includes('window'));
+  assert.ok(terms.includes('天'), '单字 CJK 也要进词表');
+});
+
+await test('召回排序：中文关键词', () => {
+  const result = search(built.docs.values(), '基金赎回 7 天', { limit: 5 });
+  assert.ok(result.total > 0);
+  assert.equal(result.hits[0].path, '10-Projects/股市分析/Sessions/2026-12-03.md');
+});
+
+await test('召回排序：英文关键词', () => {
+  const result = search(built.docs.values(), 'fqkline qfq', { limit: 5 });
+  assert.ok(result.hits.some((hit) => hit.path.includes('ADR-20261201-etf')));
+});
+
+await test('召回：无命中要老实返回 0', () => {
+  const result = search(built.docs.values(), '完全不存在的量子纠缠词');
+  assert.equal(result.total, 0);
+});
+
+await test('摘要 ≤700 字符且含项目', () => {
+  const summary = buildSummary(built.docs);
+  assert.ok(summary.length > 0 && summary.length <= 700);
+  assert.ok(summary.includes('项目：'));
+  assert.ok(summary.includes('memory_search'));
+});
+
+await test('写入：新建会话日志 + frontmatter 合规', async () => {
+  const result = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: {
+      type: 'session',
+      title: '记忆插件 M1 设计',
+      body: '结论：只读索引 Memory/，按需召回。',
+      project: '记忆插件',
+      evidence: ['会话 2026-12-07'],
+      tags: ['project/记忆插件'],
+    },
+  });
+  assert.equal(result.ok, true, result.error);
+  const text = await fsp.readFile(result.path, 'utf8');
+  const parsed = parseFrontmatter(text);
+  assert.equal(parsed.data.type, 'session');
+  assert.equal(parsed.data.project, '记忆插件');
+  assert.equal(parsed.data.source, '会话 2026-12-07');
+  assert.match(result.rel, /^10-Projects\/记忆插件\/Sessions\/\d{4}-\d{2}-\d{2}\.md$/);
+});
+
+await test('写入：同名拒绝（先搜后写）', async () => {
+  const again = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: {
+      type: 'session',
+      title: '记忆插件 M1 设计',
+      body: '重复内容。',
+      project: '记忆插件',
+      evidence: ['会话 2026-12-07'],
+    },
+  });
+  assert.equal(again.ok, false);
+  assert.match(again.error, /已存在|同名/);
+});
+
+await test('写入：缺 evidence 必须拒绝', async () => {
+  const bad = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: { type: 'insight', title: '没有证据的洞察', body: 'x', evidence: [] },
+  });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /evidence/);
+});
+
+await test('写入：决策走 ADR 路径', async () => {
+  const result = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: {
+      type: 'decision',
+      title: '记忆插件只索引 Memory',
+      body: '结论：不索引代码与数据。',
+      evidence: ['会话 2026-12-07'],
+    },
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.rel, /^30-Resources\/Decisions\/ADR-\d{8}-记忆插件只索引-Memory\.md$/);
+});
+
+await test('相似度：近似标题能识别', () => {
+  assert.ok(similarity('记忆插件 M1 设计', '记忆插件M1设计（终版）') > 0.6);
+  assert.equal(slugify('a/b:c*d'), 'a-b-c-d');
+});
+
+await test('工具定义形状与执行', async () => {
+  const runtime = {
+    ensureIndex: async () => ({ ok: true, docs: built.docs, memoryRoot, builtAt: 'test' }),
+    workspaceOf: async () => ({ root: tmpRoot, memoryRoot }),
+    readNote: async (_root, rel) => fsp.readFile(path.join(memoryRoot, rel), 'utf8'),
+    titleOf: (rel, text) => parseFrontmatter(text).data.title || rel,
+    search: (docs, query, options) => search(docs.values(), query, options),
+  };
+  const tools = createTools(runtime);
+  assert.deepEqual(tools.map((t) => t.name), ['memory_search', 'memory_open', 'memory_write', 'memory_status']);
+  for (const item of tools) {
+    assert.equal(typeof item.execute, 'function');
+    assert.equal(item.parameters.type, 'object');
+    assert.equal(item.output.schema.type, 'object');
+    assert.equal(typeof item.output.render, 'function');
+  }
+  const searchTool = tools.find((t) => t.name === 'memory_search');
+  const hit = await searchTool.execute({ query: '赎回' }, { agent: {} });
+  assert.ok(hit.hits.length > 0);
+  assert.ok(hit.hits[0].path.includes('2026-12-03'));
+
+  const openTool = tools.find((t) => t.name === 'memory_open');
+  const opened = await openTool.execute({ path: hit.hits[0].path }, { agent: {} });
+  assert.ok(opened.content.includes('基金净值'));
+
+  const writeTool = tools.find((t) => t.name === 'memory_write');
+  await assert.rejects(
+    () => writeTool.execute({ type: 'insight', title: 'x', body: 'y', evidence: ['e'] }, { agent: { session: { header: { parentSession: 'p' } } } }),
+    /子代理不允许写记忆库/,
+  );
+});
+
+await test('渲染不抛错', () => {
+  const tools = createTools({
+    ensureIndex: async () => ({ ok: true, docs: new Map(), memoryRoot, builtAt: '' }),
+    workspaceOf: async () => ({ root: tmpRoot, memoryRoot }),
+    readNote: async () => '',
+    titleOf: () => '',
+    search: () => ({ hits: [], total: 0, terms: [] }),
+  });
+  for (const item of tools) {
+    const sample = item.name === 'memory_search'
+      ? { hits: [{ path: 'a.md', title: 't', type: 'session', score: 1, why: [] }], total: 1 }
+      : item.name === 'memory_open'
+        ? { path: 'a.md', content: 'x', truncated: false }
+        : item.name === 'memory_write'
+          ? { ok: false, error: 'e', similar: [{ path: 'a.md', title: 't', similarity: 0.9 }] }
+          : { ok: true, docs: 0, projects: 0, inbox: 0 };
+    const blocks = item.output.render({ query: 'q' }, sample);
+    assert.ok(Array.isArray(blocks) && typeof blocks[0].text === 'string');
+  }
+});
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} passed`);
+await fsp.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+if (failed.length > 0) process.exitCode = 1;

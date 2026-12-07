@@ -1,0 +1,6 @@
+# dshm-memory 组合包层：只插入一行插件入口。
+# 配置一律走默认值；需要覆盖时在 profile 自己的 cordis.patch.yml 写顶层裸 patch
+# （同 id，不要 insert:，否则 duplicate loader entry id 启动失败）。
+- insert:
+    - id: dshm-memory
+      name: dshm-memory

@@ -1,0 +1,35 @@
+{
+  "name": "dshm-memory",
+  "version": "0.1.0",
+  "description": "DSHM 工作区跨会话记忆：只索引 Memory/ Markdown，按需关键词召回，写入走模型显式调用。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dshm",
+    "memory",
+    "markdown-memory"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/longb0522-gif/dshm-memory.git"
+  },
+  "homepage": "https://github.com/longb0522-gif/dshm-memory#readme",
+  "license": "MIT"
+}
