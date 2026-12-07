@@ -1,6 +1,6 @@
 # dshm-memory
 
-DSHM 工作区跨会话记忆插件（M1）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
+DSHM 工作区跨会话记忆插件（v0.2 / M2）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
 
 对应设计记录：工作区 `Memory/10-Projects/记忆插件/Sessions/2026-12-07.md`。
 
@@ -8,8 +8,8 @@ DSHM 工作区跨会话记忆插件（M1）。**只索引 `Memory/` Markdown，�
 
 | 能力 | 实现 |
 | --- | --- |
-| 常驻提示 | 每轮注入 ≤700 字符索引摘要（项目 / 最近三篇 / inbox 计数），模型自行决定是否检索 |
-| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版，无向量 / 无 jieba / 无网络 |
+| 常驻提示 | 每轮注入 ≤300 字符索引摘要（项目 / 最近 / inbox / 工具提示），模型自行决定是否检索 |
+| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版；索引范围 = 首段 + **全部二级标题**，不含正文 |
 | 读全文 | `memory_open`：按相对路径读 `Memory/` 内笔记（限 2 MB、20k 字符截断） |
 | 写入 | `memory_write`：校验 frontmatter、标题查重、`evidence` 必填、原子落盘、同日会话日志只追加不覆盖 |
 | 状态 | `memory_status`：篇数 / 项目数 / inbox 待归类 / 索引时间 |
@@ -61,6 +61,6 @@ node test/run.mjs     # 16/16 passed
 ## 已知限制
 
 - 索引按 `mtimeMs + size` 判增量；同一秒内等长修改可能漏检（可 `memory_status` 后重开索引目录）。
-- 检索只在 `标题 + 小标题 + tags + 首段(≤320 字)` 上做；正文深处的内容请用 `memory_open` 读全文。
+- 检索范围 = 标题 + 二级标题(全文) + tags + 首段(≤320 字)；三级以下标题与正文深处内容不会被召回，请用 `memory_open` 读全文。
 - `source:` 里的证据是纯文本拼接，长证据会被 YAML 单引号转义，不做结构化。
 - 只认 `Memory/` 目录名；工作区若无 `Memory/`，插件对该会话完全惰性。

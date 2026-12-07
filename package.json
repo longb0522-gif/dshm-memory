@@ -1,6 +1,6 @@
 {
   "name": "dshm-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSHM 工作区跨会话记忆：只索引 Memory/ Markdown，按需关键词召回，写入走模型显式调用。",
   "type": "module",
   "main": "lib/index.js",

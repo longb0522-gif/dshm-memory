@@ -38,6 +38,7 @@ async function seed() {
   await fsp.writeFile(path.join(memoryRoot, '_index.md'), '---\ntitle: 总入口\ntype: moc\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: []\n---\n\n# 总入口\n\n记忆库地图。\n', 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions', '2026-12-03.md'), '---\ntitle: PIRS 基金净值接入\ntype: session\nstatus: active\ncreated: 2026-12-03\nupdated: 2026-12-03\ntags: [project/股市分析, stack/python]\nproject: 股市分析\n---\n\n# PIRS 基金净值接入\n\n结论：基金净值接入必须先只读预检，再用 python sqlite3 分批写入；赎回窗口按 7 天判断。\n', 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'Decisions', 'ADR-20261201-etf.md'), '---\ntitle: ETF 日K 接入口径\ntype: decision\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: [type/decision]\n---\n\n# ETF 日K 接入口径\n\n结论：腾讯 fqkline 为主源，raw 2000 条上限，qfq/hfq 只有 640 条。\n', 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'etf-fee.md'), '---\ntitle: ETF 费率速查\ntype: resource\nstatus: active\ncreated: 2026-12-05\nupdated: 2026-12-05\ntags: [resource]\n---\n\n# ETF 费率速查\n\n正文只讲费率表本身，不重复小节标题里的词。\n\n## 赎回费 7 天窗口\n\n表格略。\n', 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '00-Inbox', '笔记.md'), '---\ntitle: 随手记\ntype: note\nstatus: active\ncreated: 2026-12-05\nupdated: 2026-12-05\ntags: []\n---\n\n待归类的一条。\n', 'utf8');
   // 伪元数据目录：必须被扫描排除
   await fsp.writeFile(path.join(memoryRoot, '.virtfs_metadata', 'ghost.md'), '---\ntitle: 鬼魂\ntype: note\n---\n\n不该被索引。\n', 'utf8');
@@ -116,9 +117,22 @@ await test('召回：无命中要老实返回 0', () => {
   assert.equal(result.total, 0);
 });
 
-await test('摘要 ≤700 字符且含项目', () => {
+await test('M2：二级标题进索引、正文不进', () => {
+  const doc = built.docs.get('30-Resources/etf-fee.md');
+  assert.ok(doc, '新文档应被索引');
+  assert.ok(doc.text.includes('赎回费 7 天窗口'), 'H2 全文要进索引');
+  assert.ok(!doc.summary.includes('赎回费'), '首段之外的正文不应进首段');
+  assert.equal(doc.headings[0], '赎回费 7 天窗口');
+});
+
+await test('M2：只出现在 H2 里的词也能召回', () => {
+  const result = search(built.docs.values(), '赎回费窗口', { limit: 5 });
+  assert.ok(result.hits.some((hit) => hit.path === '30-Resources/etf-fee.md'), 'H2 命中应进结果');
+});
+
+await test('摘要 ≤300 字符且含项目', () => {
   const summary = buildSummary(built.docs);
-  assert.ok(summary.length > 0 && summary.length <= 700);
+  assert.ok(summary.length > 0 && summary.length <= 300, `摘要长度 ${summary.length}`);
   assert.ok(summary.includes('项目：'));
   assert.ok(summary.includes('memory_search'));
 });
@@ -210,10 +224,11 @@ await test('工具定义形状与执行', async () => {
   const searchTool = tools.find((t) => t.name === 'memory_search');
   const hit = await searchTool.execute({ query: '赎回' }, { agent: {} });
   assert.ok(hit.hits.length > 0);
-  assert.ok(hit.hits[0].path.includes('2026-12-03'));
+  const target = hit.hits.find((item) => item.path.includes('2026-12-03'));
+  assert.ok(target, '基金赎回那条应在结果里');
 
   const openTool = tools.find((t) => t.name === 'memory_open');
-  const opened = await openTool.execute({ path: hit.hits[0].path }, { agent: {} });
+  const opened = await openTool.execute({ path: target.path }, { agent: {} });
   assert.ok(opened.content.includes('基金净值'));
 
   const writeTool = tools.find((t) => t.name === 'memory_write');
