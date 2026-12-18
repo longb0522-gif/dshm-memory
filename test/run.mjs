@@ -12,8 +12,10 @@ import { parseFrontmatter, serializeNote } from '../lib/frontmatter.js';
 import { listMarkdown } from '../lib/scan.js';
 import { buildIndex, loadIndex, indexDirFor } from '../lib/indexdb.js';
 import { search, buildSummary, tokenize } from '../lib/recall.js';
-import { writeNote, similarity, slugify } from '../lib/writer.js';
+import { writeNote, similarity, slugify, resolveProject, normalizeProjectName } from '../lib/writer.js';
 import { createTools } from '../lib/tools.js';
+import { resolveMemoryRoot } from '../lib/index.js';
+import { localDate } from '../lib/util.js';
 
 const results = [];
 async function test(name, fn) {
@@ -32,10 +34,76 @@ const memoryRoot = path.join(tmpRoot, 'Memory');
 
 async function seed() {
   await fsp.mkdir(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions'), { recursive: true });
+  await fsp.mkdir(path.join(memoryRoot, '10-Projects', '记忆插件'), { recursive: true });
+  await fsp.mkdir(path.join(memoryRoot, '10-Projects', 'MOC测试'), { recursive: true });
   await fsp.mkdir(path.join(memoryRoot, '30-Resources', 'Decisions'), { recursive: true });
   await fsp.mkdir(path.join(memoryRoot, '00-Inbox'), { recursive: true });
   await fsp.mkdir(path.join(memoryRoot, '.virtfs_metadata'), { recursive: true });
   await fsp.writeFile(path.join(memoryRoot, '_index.md'), '---\ntitle: 总入口\ntype: moc\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: []\n---\n\n# 总入口\n\n记忆库地图。\n', 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '10-Projects', '股市分析', '_MOC.md'), `---
+title: 股市分析 MOC
+type: moc
+status: active
+created: 2026-12-01
+updated: 2026-12-01
+tags: [moc]
+project: 股市分析
+---
+
+# 股市分析 — 项目地图
+
+## 会话记录
+
+- [2026-12-03 初版](Sessions/2026-12-03.md) — 2026-12-03
+
+## 状态
+
+- 测试夹具
+`, 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '10-Projects', '记忆插件', '_MOC.md'), `---
+title: 记忆插件 MOC
+type: moc
+status: active
+created: 2026-12-01
+updated: 2026-12-01
+tags: [moc]
+project: 记忆插件
+---
+
+# 记忆插件 — 项目地图
+
+## 会话记录
+
+- 初始占位
+
+## 状态
+
+- 测试夹具
+`, 'utf8');
+  await fsp.writeFile(path.join(memoryRoot, '10-Projects', 'MOC测试', '_MOC.md'), `---
+title: MOC 测试
+type: moc
+status: active
+created: 2026-12-01
+updated: 2026-12-01
+tags: [moc]
+project: MOC测试
+---
+
+# MOC 测试
+
+## 会话记录
+
+- 占位记录
+
+## 决策
+
+- 无
+
+## 状态
+
+- 状态占位
+`, 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions', '2026-12-03.md'), '---\ntitle: PIRS 基金净值接入\ntype: session\nstatus: active\ncreated: 2026-12-03\nupdated: 2026-12-03\ntags: [project/股市分析, stack/python]\nproject: 股市分析\n---\n\n# PIRS 基金净值接入\n\n结论：基金净值接入必须先只读预检，再用 python sqlite3 分批写入；赎回窗口按 7 天判断。\n', 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'Decisions', 'ADR-20261201-etf.md'), '---\ntitle: ETF 日K 接入口径\ntype: decision\nstatus: active\ncreated: 2026-12-01\nupdated: 2026-12-01\ntags: [type/decision]\n---\n\n# ETF 日K 接入口径\n\n结论：腾讯 fqkline 为主源，raw 2000 条上限，qfq/hfq 只有 640 条。\n', 'utf8');
   await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'etf-fee.md'), '---\ntitle: ETF 费率速查\ntype: resource\nstatus: active\ncreated: 2026-12-05\nupdated: 2026-12-05\ntags: [resource]\n---\n\n# ETF 费率速查\n\n正文只讲费率表本身，不重复小节标题里的词。\n\n## 赎回费 7 天窗口\n\n表格略。\n', 'utf8');
@@ -51,6 +119,21 @@ await fsp.writeFile(
   `---\ntitle: 长笔记分段测试\ntype: insight\nstatus: active\ncreated: 2026-12-06\nupdated: 2026-12-06\ntags: [insight]\n---\n\n# 长笔记分段测试\n\n首段结论。\n\n${longParts.join('\n\n')}\n`,
   'utf8',
 );
+await fsp.writeFile(
+  path.join(memoryRoot, '30-Resources', 'snippet-test.md'),
+  `---\ntitle: 检索片段测试\ntype: insight\nstatus: active\ncreated: 2026-12-06\nupdated: 2026-12-06\ntags: [insight]\n---\n\n# 检索片段测试\n\n首段摘要不含关键词。\n\n## 赎回规则说明\n\n这里详细说明赎回窗口为 7 天，超过后免赎回费。\n\n## 其他说明\n\n无关内容。\n`,
+  'utf8',
+);
+const statusNote = (status, title, body) => `---\ntitle: ${title}\ntype: insight\nstatus: ${status}\ncreated: 2026-12-06\nupdated: 2026-12-06\ntags: [insight]\n---\n\n# ${title}\n\n## 状态卡测试词\n\n${body}\n`;
+await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'status-old.md'), statusNote('superseded', '旧状态卡 v1.2', '旧版本内容。'), 'utf8');
+await fsp.writeFile(path.join(memoryRoot, '30-Resources', 'status-current.md'), statusNote('active', '当前状态卡 v2.2', '当前版本内容。'), 'utf8');
+
+await test('memoryRoot 共享路径解析', () => {
+  const shared = '/storage/example/shared/Memory';
+  assert.equal(resolveMemoryRoot('/ws/a', { memoryRoot: shared }), path.normalize(shared));
+  assert.equal(resolveMemoryRoot('/ws/a', {}), path.join('/ws/a', 'Memory'));
+  assert.equal(resolveMemoryRoot('/ws/a', { memoryRoot: 'relative/Memory' }), path.join('/ws/a', 'Memory'));
+});
 
 const indexDir = indexDirFor(path.join(tmpRoot, 'home'), tmpRoot);
 let built = null;
@@ -142,6 +225,7 @@ await test('摘要默认 ≤700，可配置压到 300', () => {
   assert.ok(summary.length > 0 && summary.length <= 700, `默认摘要长度 ${summary.length}`);
   assert.ok(summary.includes('项目：'));
   assert.ok(summary.includes('memory_search'));
+  assert.ok(!summary.includes('旧状态卡'), 'superseded 不应进入最近摘要');
   const short = buildSummary(built.docs, { max: 300 });
   assert.ok(short.length <= 300, `300 字配置长度 ${short.length}`);
   assert.ok(short.includes('memory_search'), '页脚工具提示不能被裁掉');
@@ -167,6 +251,62 @@ await test('写入：新建会话日志 + frontmatter 合规', async () => {
   assert.equal(parsed.data.project, '记忆插件');
   assert.equal(parsed.data.source, '会话 2026-12-07');
   assert.match(result.rel, /^10-Projects\/记忆插件\/Sessions\/\d{4}-\d{2}-\d{2}\.md$/);
+});
+
+await test('写入：项目不存在时拒绝且不建目录', async () => {
+  const result = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: {
+      type: 'session',
+      title: '不应该写入的项目',
+      body: 'x',
+      project: '不存在的项目',
+      evidence: ['测试'],
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /项目不存在|规范项目/);
+  assert.equal(fs.existsSync(path.join(memoryRoot, '10-Projects', '不存在的项目')), false);
+});
+
+await test('项目名称规范化与变体拒绝', async () => {
+  assert.equal(normalizeProjectName(' 记忆插件 '), '记忆插件');
+  assert.equal(normalizeProjectName('DSH—工作手册'), 'DSH-工作手册');
+  const normalized = await resolveProject(memoryRoot, ' 记忆插件 ');
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.name, '记忆插件');
+  const variant = await resolveProject(memoryRoot, '股市-分析');
+  assert.equal(variant.ok, false);
+  assert.ok(variant.suggestions.includes('股市分析'), '应提示相近的规范项目');
+});
+
+await test('writer 正确更新 MOC 与 updated', async () => {
+  const mocPath = path.join(memoryRoot, '10-Projects', 'MOC测试', '_MOC.md');
+  const before = await fsp.readFile(mocPath, 'utf8');
+  assert.match(before, /updated: 2026-12-01/);
+  const result = await writeNote({
+    memoryRoot,
+    docs: built.docs.values(),
+    input: {
+      type: 'session',
+      title: 'MOC 链接测试',
+      body: '正文结论。',
+      project: 'MOC测试',
+      evidence: ['测试 MOC'],
+    },
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.moc, 'updated');
+  const after = await fsp.readFile(mocPath, 'utf8');
+  const link = `Sessions/${path.basename(result.rel)}`;
+  assert.ok(after.includes(link), 'MOC 应有新会话链接');
+  const sectionIdx = after.indexOf('## 会话记录');
+  const linkIdx = after.indexOf(link);
+  const decisionIdx = after.indexOf('## 决策');
+  assert.ok(sectionIdx >= 0 && sectionIdx < linkIdx && linkIdx < decisionIdx, '链接应位于会话记录小节内');
+  assert.ok(after.includes(`updated: ${localDate()}`), 'frontmatter updated 应更新为今天');
+  assert.ok(!after.includes('updated: 2026-12-01'));
 });
 
 await test('写入：同名拒绝（先搜后写）', async () => {
@@ -246,6 +386,60 @@ await test('工具定义形状与执行', async () => {
     () => writeTool.execute({ type: 'insight', title: 'x', body: 'y', evidence: ['e'] }, { agent: { session: { header: { parentSession: 'p' } } } }),
     /子代理不允许写记忆库/,
   );
+});
+
+await test('memory_status 返回共享库根目录', async () => {
+  const shared = '/storage/example/shared/Memory';
+  const runtime = {
+    ensureIndex: async () => ({ ok: true, docs: new Map(), memoryRoot: shared, builtAt: 'test' }),
+    workspaceOf: async () => ({ root: '/ws', memoryRoot: shared }),
+    readNote: async () => '',
+    titleOf: () => '',
+    search: () => ({ hits: [], total: 0, terms: [] }),
+  };
+  const tool = createTools(runtime).find((t) => t.name === 'memory_status');
+  const value = await tool.execute({}, { agent: {} });
+  assert.equal(value.ok, true);
+  assert.equal(value.root, shared);
+});
+
+await test('检索片段：命中 H2 小节且片段来自正文', async () => {
+  const runtime = {
+    ensureIndex: async () => ({ ok: true, docs: built.docs, memoryRoot, builtAt: 'test' }),
+    workspaceOf: async () => ({ root: tmpRoot, memoryRoot }),
+    readNote: async (_root, rel) => fsp.readFile(path.join(memoryRoot, rel), 'utf8'),
+    titleOf: (rel, text) => parseFrontmatter(text).data.title || rel,
+    search: (docs, query, options) => search(docs.values(), query, options),
+  };
+  const searchTool = createTools(runtime).find((t) => t.name === 'memory_search');
+  const result = await searchTool.execute({ query: '赎回规则' }, { agent: {} });
+  const hit = result.hits.find((item) => item.path === '30-Resources/snippet-test.md');
+  assert.ok(hit, 'snippet-test 应命中');
+  assert.equal(hit.section, '赎回规则说明');
+  assert.ok(hit.snippet.includes('赎回窗口为 7 天'), '片段应来自命中 H2 小节正文');
+  assert.ok(!hit.snippet.includes('首段摘要不含关键词'), '不应回退到不相关的首段');
+  const blocks = searchTool.output.render({ query: '赎回规则' }, { hits: [hit], total: 1 });
+  assert.ok(blocks[0].text.includes('小节：赎回规则说明'));
+});
+
+await test('旧状态卡 superseded 检索处理', async () => {
+  const result = search(built.docs.values(), '状态卡测试词', { limit: 10 });
+  const oldHit = result.hits.find((hit) => hit.path === '30-Resources/status-old.md');
+  const currentHit = result.hits.find((hit) => hit.path === '30-Resources/status-current.md');
+  assert.ok(oldHit && currentHit, '新旧状态卡都应命中');
+  assert.equal(oldHit.status, 'superseded');
+  assert.equal(currentHit.status, 'active');
+  assert.ok(oldHit.score < currentHit.score, 'superseded 应降权');
+  const runtime = {
+    ensureIndex: async () => ({ ok: true, docs: built.docs, memoryRoot, builtAt: 'test' }),
+    workspaceOf: async () => ({ root: tmpRoot, memoryRoot }),
+    readNote: async () => '',
+    titleOf: () => '',
+    search: () => ({ hits: [], total: 0, terms: [] }),
+  };
+  const searchTool = createTools(runtime).find((t) => t.name === 'memory_search');
+  const blocks = searchTool.output.render({ query: '状态卡测试词' }, { hits: [oldHit], total: 1 });
+  assert.ok(blocks[0].text.includes('状态：superseded'), '渲染应标明旧状态');
 });
 
 await test('memory_open：长笔记默认截断、按 query 只取相关小节', async () => {

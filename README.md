@@ -1,6 +1,6 @@
 # dshm-memory
 
-DSHM 工作区跨会话记忆插件（v0.3 / M3）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
+DSHM 工作区跨会话记忆插件（v0.3.1）。**只索引 `Memory/` Markdown，按需关键词召回，写入走模型显式调用。**
 
 对应设计记录：工作区 `Memory/10-Projects/记忆插件/Sessions/2026-12-07.md`。
 
@@ -9,9 +9,9 @@ DSHM 工作区跨会话记忆插件（v0.3 / M3）。**只索引 `Memory/` Markd
 | 能力 | 实现 |
 | --- | --- |
 | 常驻提示 | 每轮注入 ≤700 字符索引摘要（默认；`config.summaryMaxChars` 可调 200–2000，设 300 即回到压缩版） |
-| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版 + 倒排缓存（43 篇实测 P50 2.7 ms）；索引范围 = 首段 + **全部二级标题**，不含正文 |
+| 召回 | `memory_search`：CJK 二元组 + 英文词，BM25 简版 + 倒排缓存（43 篇实测 P50 2.7 ms）；索引范围 = 首段 + **全部二级标题**，不含正文；命中后读取对应笔记，返回命中的 H2 小节名与正文片段 |
 | 读全文 | `memory_open`：默认最多 4000 字符；长笔记传 `query` 只取命中的 `##` 小节，或传 `maxChars` 提高上限 |
-| 写入 | `memory_write`：校验 frontmatter、标题查重、`evidence` 必填、原子落盘、同日会话日志只追加不覆盖 |
+| 写入 | `memory_write`：校验 frontmatter、标题查重、`evidence` 必填、原子落盘、同日会话日志只追加不覆盖；只接受已存在且有 `_MOC.md` 的规范项目，拒绝拼写变体自动建目录；自动在 `## 会话记录` 小节追加链接并更新 frontmatter `updated` |
 | 状态 | `memory_status`：篇数 / 项目数 / inbox 待归类 / 索引时间 |
 
 ## 它不做什么（明确边界）
@@ -42,11 +42,13 @@ dshm-memory/
 ## 自测
 
 ```bash
-node test/run.mjs     # 16/16 passed
+node test/run.mjs     # 27/27 passed
 ```
 
 覆盖：frontmatter 往返、扫描排除 `.virtfs_metadata`、增量索引（未改文件零重解析）、改文件/删文件感知、
-中英文分词、召回排序、无命中返回 0、摘要 ≤700、写入/查重/缺证据拒绝/ADR 路径、工具形状与子代理拒绝、渲染不抛错。
+中英文分词、召回排序、无命中返回 0、摘要 ≤700、写入/查重/缺证据拒绝/ADR 路径、工具形状与子代理拒绝、渲染不抛错；
+0.3.1 新增：memoryRoot 共享路径解析、`memory_status` 返回共享库 root、项目不存在拒绝且不建目录、项目名规范化/变体拒绝、
+MOC 链接插入 `## 会话记录` 并更新 `updated`、检索命中 H2 小节正文片段、旧状态卡 `superseded` 降权与标注。
 
 ## 配置（profile `cordis.patch.yml` 顶层裸 patch）
 
@@ -55,7 +57,15 @@ node test/run.mjs     # 16/16 passed
   config:
     summaryMaxChars: 700   # 每轮摘要上限，200–2000；300 = 压缩版
     openMaxChars: 4000     # memory_open 默认上限，500–20000
+    memoryRoot: /storage/Users/currentUser/DSHM/Memory   # 可选；绝对路径时所有工作区共用该库
 ```
+
+`memoryRoot` 说明：
+
+- 只接受**绝对路径**；未配置、空串或相对路径 = 旧行为：每个工作区读 `<会话工作区>/Memory`。
+- 配置为共享库后，索引目录与进程内缓存都以 `memoryRoot` 为键，多个工作区只建一份索引。
+- `memory_status` 必须返回实际使用的 `memoryRoot`（而不是 `<workspace>/Memory` 假路径）。
+- 该配置写在 `$DSH_HOME/cordis.patch.yml`，升级/重装插件不会覆盖它；但 **0.3.0 及更早的 GitHub 代码不支持 `memoryRoot`**，升级前请确认版本 ≥0.3.1。
 
 ## 安装（GitHub 通道）
 
@@ -66,6 +76,8 @@ node test/run.mjs     # 16/16 passed
 - 本仓库是 **bundle 型插件**（`dsh.bundle.patch` 指向 `cordis.patch.yml`），装完由 profile 的组合包层挂载。
 - 仓库公开（无私有凭证），安装器可直接拉取；仓库内不含任何 token / 密钥。
 - 卸载：设置 → 插件里停用（或移除 bundle），再删 profile 依赖。
+- **升级注意**：覆盖升级（GitHub 重装）只替换 `node_modules/dshm-memory`，不会修改 profile 的 `memoryRoot` 配置；运行中的 Host 可能仍持有旧模块缓存，覆盖升级后需重启 App 才会加载新代码（首次安装可热挂载，历史实测）。重装前先备份运行副本，并确认 GitHub `main` 含 `memoryRoot` 支持。
+- 版本一致：`package.json`、`README.md` 标题与运行时日志的 `PLUGIN_VERSION` 均为 `0.3.1`。
 
 ## 已知限制
 
@@ -74,3 +86,5 @@ node test/run.mjs     # 16/16 passed
 - 倒排表在**首次查询时**建（43 篇约 0.17 s，进程内只建一次）；索引重建后需要重建一次。
 - `source:` 里的证据是纯文本拼接，长证据会被 YAML 单引号转义，不做结构化。
 - 只认 `Memory/` 目录名；工作区若无 `Memory/`，插件对该会话完全惰性。
+- `memory_write` 的 `project` 必须是 `10-Projects/<项目名>/_MOC.md` 已存在的规范项目；不存在或拼写变体（如多一个字母/连字符）会被拒绝并列出相近项目，**不会自动创建未确认的新项目目录**。新项目请先手工建立 `10-Projects/<项目名>/_MOC.md`。
+- 检索片段会读取当前返回的命中笔记正文，按 `##` 选择命中小节并返回正文片段与 `section`；未命中任何小节时回退索引摘要。正文深处内容仍不参与召回排序。
