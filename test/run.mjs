@@ -14,8 +14,8 @@ import { buildIndex, loadIndex, indexDirFor } from '../lib/indexdb.js';
 import { search, buildSummary, tokenize } from '../lib/recall.js';
 import { writeNote, similarity, slugify, resolveProject, normalizeProjectName } from '../lib/writer.js';
 import { createTools } from '../lib/tools.js';
-import { resolveMemoryRoot } from '../lib/index.js';
-import { localDate } from '../lib/util.js';
+import { resolveMemoryRoot, createMemoryService, apply } from '../lib/index.js';
+import { localDate, PLUGIN_VERSION } from '../lib/util.js';
 
 const results = [];
 async function test(name, fn) {
@@ -31,6 +31,41 @@ async function test(name, fn) {
 
 const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'dshm-memory-test-'));
 const memoryRoot = path.join(tmpRoot, 'Memory');
+
+const fakeDoc = (rel, title, project) => ({
+  rel,
+  abs: '',
+  title,
+  type: 'session',
+  status: 'active',
+  project,
+  tags: [],
+  created: '2026-12-19',
+  updated: '2026-12-19',
+  mtimeMs: Date.now(),
+  size: 1,
+  headings: [],
+  summary: title,
+  text: title,
+});
+
+const fakeBuilt = (docs, builtAt = '2026-12-19T00:00:00.000Z') => ({
+  docs: new Map(docs.map((doc) => [doc.rel, doc])),
+  builtAt,
+  stats: { files: docs.length, parsed: docs.length, reused: 0, removed: 0 },
+});
+
+const makeFakeAgent = (cwd) => {
+  const contexts = [];
+  return {
+    id: `agent-${Math.random().toString(36).slice(2)}`,
+    session: { header: { cwd } },
+    ctx: { systemPrompt: { context(definition) { contexts.push(definition); } } },
+    contexts,
+  };
+};
+
+const makeFakeCtx = () => ({ get: () => undefined });
 
 async function seed() {
   await fsp.mkdir(path.join(memoryRoot, '10-Projects', '股市分析', 'Sessions'), { recursive: true });
@@ -400,6 +435,7 @@ await test('memory_status 返回共享库根目录', async () => {
   const tool = createTools(runtime).find((t) => t.name === 'memory_status');
   const value = await tool.execute({}, { agent: {} });
   assert.equal(value.ok, true);
+  assert.equal(value.version, PLUGIN_VERSION);
   assert.equal(value.root, shared);
 });
 
@@ -461,6 +497,179 @@ await test('memory_open：长笔记默认截断、按 query 只取相关小节',
   assert.ok(picked.content.includes('赎回窗口'), '命中内容要在返回里');
   assert.ok(picked.content.length <= 800);
   assert.ok(String(picked.note || '').includes('已按 query 截取'));
+});
+
+await test('C01 空缓存首次启动：首轮 prompt 有摘要', async () => {
+  const listeners = [];
+  const fakeCtx = {
+    get: () => undefined,
+    tools: { register() {} },
+    on(event, fn) {
+      if (event === 'agent/created') listeners.push(fn);
+      return () => {};
+    },
+  };
+  const previousHome = process.env.DSHM_HOME;
+  process.env.DSHM_HOME = path.join(tmpRoot, 'home-c01');
+  try {
+    await apply(fakeCtx, { memoryRoot });
+    assert.equal(listeners.length, 1, '应注册一个 agent/created 监听器');
+    const agent = makeFakeAgent(tmpRoot);
+    await listeners[0]({ agent });
+    assert.equal(agent.contexts.length, 1, '首轮前应已注册 memory:workspace 上下文');
+    const text = agent.contexts[0].text({});
+    assert.ok(text.startsWith('【工作区记忆库｜dshm-memory】'));
+    assert.ok(text.includes('项目：'));
+    assert.ok(text.includes('memory_search'));
+  } finally {
+    if (previousHome === undefined) delete process.env.DSHM_HOME;
+    else process.env.DSHM_HOME = previousHome;
+  }
+});
+
+await test('C02 热缓存启动：首轮 prompt 有摘要', async () => {
+  const shared = path.join(tmpRoot, 'shared-c02');
+  await fsp.mkdir(shared, { recursive: true });
+  let refreshes = 0;
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer: {
+      refresh: async () => {
+        refreshes += 1;
+        return fakeBuilt([fakeDoc('a.md', '热缓存测试', '热项目')]);
+      },
+    },
+    home: path.join(tmpRoot, 'home-c02'),
+    logger: () => {},
+  });
+  const first = makeFakeAgent('/first-cwd');
+  await service.attach(first);
+  assert.equal(first.contexts.length, 1);
+  assert.ok(first.contexts[0].text({}).includes('热项目'));
+  const second = makeFakeAgent('/second-cwd');
+  await service.attach(second);
+  assert.equal(refreshes, 1, '热缓存不应重复构建索引');
+  assert.ok(second.contexts[0].text({}).includes('热项目'));
+});
+
+await test('C03 索引构建人为延迟：不出现首轮空摘要', async () => {
+  const shared = path.join(tmpRoot, 'shared-c03');
+  await fsp.mkdir(shared, { recursive: true });
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer: { refresh: () => slow },
+    home: path.join(tmpRoot, 'home-c03'),
+    logger: () => {},
+  });
+  const agent = makeFakeAgent('/slow-cwd');
+  const attaching = service.attach(agent);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(agent.contexts.length, 0, '索引未完成时不应提前注册空摘要');
+  release(fakeBuilt([fakeDoc('b.md', '延迟索引', '延迟项目')]));
+  await attaching;
+  assert.equal(agent.contexts.length, 1);
+  assert.ok(agent.contexts[0].text({}).includes('延迟项目'));
+});
+
+await test('C04 两个 agent 同时创建：摘要正确、索引任务复用', async () => {
+  const shared = path.join(tmpRoot, 'shared-c04');
+  await fsp.mkdir(shared, { recursive: true });
+  let refreshes = 0;
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer: {
+      refresh: () => {
+        refreshes += 1;
+        return new Promise((resolve) => setTimeout(() => resolve(fakeBuilt([fakeDoc('c.md', '并发索引', '并发项目')])), 20));
+      },
+    },
+    home: path.join(tmpRoot, 'home-c04'),
+    logger: () => {},
+  });
+  const a1 = makeFakeAgent('/cwd-a1');
+  const a2 = makeFakeAgent('/cwd-a2');
+  await Promise.all([service.attach(a1), service.attach(a2)]);
+  assert.equal(refreshes, 1, '共享 memoryRoot 的预热任务应复用');
+  assert.ok(a1.contexts[0].text({}).includes('并发项目'));
+  assert.ok(a2.contexts[0].text({}).includes('并发项目'));
+});
+
+await test('C05 索引构建失败：明确记录错误，不伪报 PASS', async () => {
+  const shared = path.join(tmpRoot, 'shared-c05');
+  await fsp.mkdir(shared, { recursive: true });
+  const logs = [];
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer: { refresh: async () => ({ docs: new Map(), builtAt: null, stats: { error: true } }) },
+    home: path.join(tmpRoot, 'home-c05'),
+    logger: (...args) => logs.push(args.join(' ')),
+  });
+  const agent = makeFakeAgent('/fail-cwd');
+  await service.attach(agent);
+  assert.ok(logs.some((line) => line.includes('索引构建失败')), `应记录索引失败：${logs.join(' | ')}`);
+  assert.ok(logs.some((line) => line.includes('摘要预热失败')), `应记录预热失败：${logs.join(' | ')}`);
+  assert.equal(agent.contexts[0].text({}), '', '失败时不应返回虚假摘要');
+});
+
+await test('C06 缓存更新：新摘要生效，旧任务不覆盖新缓存', async () => {
+  const shared = path.join(tmpRoot, 'shared-c06');
+  await fsp.mkdir(shared, { recursive: true });
+  const pending = [];
+  let calls = 0;
+  const indexer = {
+    refresh: () => {
+      calls += 1;
+      return new Promise((resolve) => pending.push(resolve));
+    },
+  };
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer,
+    home: path.join(tmpRoot, 'home-c06'),
+    logger: () => {},
+  });
+  const first = service.ensureIndex(tmpRoot, { force: true });
+  while (calls < 1) await new Promise((resolve) => setTimeout(resolve, 2));
+  const second = service.ensureIndex(tmpRoot, { force: true });
+  while (calls < 2) await new Promise((resolve) => setTimeout(resolve, 2));
+  pending[1](fakeBuilt([fakeDoc('new.md', '新摘要', '新项目')], '2026-12-19T00:00:02.000Z'));
+  await second;
+  pending[0](fakeBuilt([fakeDoc('old.md', '旧摘要', '旧项目')], '2026-12-19T00:00:01.000Z'));
+  await first;
+  const entry = service.cache.get(shared);
+  assert.ok(entry.summary.includes('新项目'), `应保留新摘要：${entry.summary}`);
+  assert.ok(!entry.summary.includes('旧项目'), '旧异步任务不应覆盖新缓存');
+});
+
+await test('C07 无 Memory 目录：不注入虚假摘要，不影响宿主', async () => {
+  const cwd = path.join(tmpRoot, 'no-memory-c07');
+  await fsp.mkdir(cwd, { recursive: true });
+  const service = createMemoryService(makeFakeCtx(), {}, {
+    indexer: { refresh: async () => { throw new Error('不应构建不存在的库'); } },
+    home: path.join(tmpRoot, 'home-c07'),
+    logger: () => {},
+  });
+  const agent = makeFakeAgent(cwd);
+  const ok = await service.attach(agent);
+  assert.equal(ok, false);
+  assert.equal(agent.contexts.length, 0, '没有 Memory 目录时不应注册摘要上下文');
+});
+
+await test('C08 共享库路径：仍正确使用共享 Memory', async () => {
+  const shared = path.join(tmpRoot, 'shared-c08');
+  await fsp.mkdir(shared, { recursive: true });
+  let seenRoot = null;
+  const service = createMemoryService(makeFakeCtx(), { memoryRoot: shared }, {
+    indexer: {
+      refresh: async ({ memoryRoot: mr }) => {
+        seenRoot = mr;
+        return fakeBuilt([fakeDoc('s.md', '共享库', '共享项目')]);
+      },
+    },
+    home: path.join(tmpRoot, 'home-c08'),
+    logger: () => {},
+  });
+  const agent = makeFakeAgent(path.join(tmpRoot, 'other-workspace-c08'));
+  await service.attach(agent);
+  assert.equal(seenRoot, shared);
+  assert.ok(agent.contexts[0].text({}).includes('共享项目'));
 });
 
 await test('倒排索引：20 次查询在预算内', () => {

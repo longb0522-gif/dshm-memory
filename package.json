@@ -1,6 +1,6 @@
 {
   "name": "dshm-memory",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "DSHM 工作区跨会话记忆：只索引 Memory/ Markdown，按需关键词召回，写入走模型显式调用。",
   "type": "module",
   "main": "lib/index.js",
@@ -12,6 +12,7 @@
     "lib",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [
